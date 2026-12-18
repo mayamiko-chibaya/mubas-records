@@ -34,6 +34,15 @@ if [ -n "$DB_HOST" ] && [ -n "$DB_NAME" ] && [ -n "$DB_USER" ]; then
   fi
 fi
 
+if [ -n "$DB_HOST" ] && [ -n "$DB_NAME" ] && [ -n "$DB_USER" ]; then
+  mysql --protocol=tcp \
+    --host="$DB_HOST" \
+    --port="${DB_PORT:-3306}" \
+    --user="$DB_USER" \
+    --execute="INSERT IGNORE INTO admin_account (fullName, email, passwordHash) VALUES ('Demo Administrator', 'demo-admin@mubas.test', 'demo-password-disabled');" \
+    "$DB_NAME"
+fi
+
 sed -i "s/Listen 80/Listen ${PORT:-8080}/" /etc/apache2/ports.conf
 sed -i "s/<VirtualHost \*:80>/<VirtualHost *:${PORT:-8080}>/" /etc/apache2/sites-available/000-default.conf
 

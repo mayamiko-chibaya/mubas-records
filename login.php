@@ -22,7 +22,6 @@ function loginEscape(string $value): string
 }
 
 $error = '';
-$email = '';
 $role = (string) ($_GET['role'] ?? 'student');
 if (!in_array($role, ['admin', 'lecturer', 'student'], true)) {
     $role = 'student';
@@ -41,9 +40,28 @@ try {
     $error = 'Cannot connect to the database. Make sure MySQL is running and db.php is configured.';
 }
 
+$demoAccounts = [];
+if ($pdo instanceof PDO) {
+    try {
+        $demoAccounts = $pdo->query(
+            "SELECT 'student' AS account_role, u.UserID AS account_id,
+                    CONCAT(u.firstName, ' ', u.lastName) AS account_name, u.email
+             FROM `user` u INNER JOIN student st ON st.UserID = u.UserID
+             UNION ALL
+             SELECT 'lecturer', u.UserID, CONCAT(u.firstName, ' ', u.lastName), u.email
+             FROM `user` u INNER JOIN staff s ON s.UserID = u.UserID
+             UNION ALL
+             SELECT 'admin', AdminID, fullName, email FROM admin_account
+             ORDER BY account_name"
+        )->fetchAll();
+    } catch (Throwable $exception) {
+        error_log($exception->getMessage());
+        $error = 'Could not load demo accounts. Check the database setup and try again.';
+    }
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
-    $email = trim((string) ($_POST['email'] ?? ''));
-    $password = (string) ($_POST['password'] ?? '');
+    $accountId = filter_var($_POST['account_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
     $postedToken = (string) ($_POST['csrf_token'] ?? '');
     $role = (string) ($_POST['role'] ?? '');
     $next = (string) ($_POST['next'] ?? '');
@@ -55,56 +73,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
         $error = 'Choose a valid account type.';
     } elseif (!hash_equals($csrfToken, $postedToken)) {
         $error = 'Your sign-in form expired. Refresh this page and try again.';
-    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL) || $password === '') {
-        $error = 'Enter a valid email address and password.';
+    } elseif ($accountId < 1) {
+        $error = 'Choose an account from the list.';
     } elseif ($role === 'admin') {
-        try {
-            $statement = $pdo->prepare(
-                'SELECT AdminID, fullName, email, passwordHash
-                 FROM admin_account
-                 WHERE email = :email
-                 LIMIT 1'
-            );
-            $statement->execute(['email' => $email]);
-            $account = $statement->fetch();
-
-            if ($account && password_verify($password, (string) $account['passwordHash'])) {
-                session_regenerate_id(true);
-                unset($_SESSION['user_id'], $_SESSION['user_name'], $_SESSION['staff_designation']);
-                $_SESSION['admin_id'] = (int) $account['AdminID'];
-                $_SESSION['admin_name'] = (string) $account['fullName'];
-                $_SESSION['user_name'] = (string) $account['fullName'];
-                $_SESSION['user_role'] = 'admin';
-                $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-                header('Location: admin_portal.php');
-                exit;
-            }
-        } catch (Throwable $exception) {
-            error_log($exception->getMessage());
-            $error = 'Administrator sign-in is unavailable. Ensure the database is configured and run admin_migration.sql if this is an existing database.';
-        }
-        if ($error === '') {
-            $error = 'Email or password is incorrect. Check your account details and try again.';
-        }
-    } else {
         $statement = $pdo->prepare(
-                'SELECT u.UserID, u.firstName, u.lastName, u.email, u.passwordHash,
-                    s.UserID AS staff_id, s.designation, st.RegNumber AS student_registration
-             FROM `user` u
-                 LEFT JOIN staff s ON s.UserID = u.UserID
-                 LEFT JOIN student st ON st.UserID = u.UserID
-             WHERE u.email = :email
-             LIMIT 1'
+            'SELECT AdminID, fullName FROM admin_account WHERE AdminID = :id LIMIT 1'
         );
-        $statement->execute(['email' => $email]);
+        $statement->execute(['id' => $accountId]);
         $account = $statement->fetch();
 
-        $hasSelectedRole = $account && (
-            ($role === 'lecturer' && $account['staff_id'] !== null)
-            || ($role === 'student' && $account['student_registration'] !== null)
+        if ($account) {
+            session_regenerate_id(true);
+            unset($_SESSION['user_id'], $_SESSION['staff_designation']);
+            $_SESSION['admin_id'] = (int) $account['AdminID'];
+            $_SESSION['admin_name'] = (string) $account['fullName'];
+            $_SESSION['user_name'] = (string) $account['fullName'];
+            $_SESSION['user_role'] = 'admin';
+            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+            header('Location: admin_portal.php');
+            exit;
+        }
+        $error = 'Choose an administrator account from the list.';
+    } else {
+        $roleJoin = $role === 'lecturer'
+            ? 'LEFT JOIN staff s ON s.UserID = u.UserID'
+            : 'LEFT JOIN student st ON st.UserID = u.UserID LEFT JOIN staff s ON s.UserID = u.UserID';
+        $roleCheck = $role === 'lecturer' ? 's.UserID IS NOT NULL' : 'st.RegNumber IS NOT NULL';
+        $statement = $pdo->prepare(
+            "SELECT u.UserID, u.firstName, u.lastName, s.designation
+             FROM `user` u
+             $roleJoin
+             WHERE u.UserID = :id AND $roleCheck
+             LIMIT 1"
         );
-        if ($hasSelectedRole
-            && password_verify($password, (string) $account['passwordHash'])) {
+        $statement->execute(['id' => $accountId]);
+        $account = $statement->fetch();
+
+        if ($account) {
             session_regenerate_id(true);
             $_SESSION['user_id'] = (int) $account['UserID'];
             $_SESSION['user_name'] = trim($account['firstName'] . ' ' . $account['lastName']);
@@ -121,7 +126,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
             exit;
         }
 
-        $error = 'Email or password is incorrect. Check your account details and try again.';
+        $error = 'Choose an account that matches the selected type.';
     }
 }
 ?>
@@ -145,15 +150,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
             <div class="login-card-wrap">
                 <div class="mobile-brand"><img class="mubas-brand-logo" src="mubas-logo.png?v=2" width="39" height="39" alt="MUBAS logo"><strong>MUBAS <small>RECORDS PORTAL</small></strong></div>
                 <p class="eyebrow">WELCOME BACK</p>
-                <h2>Sign in to your account</h2>
-                <p class="login-subtitle">Choose your account type, then enter your email and password.</p>
+                <h2>Choose a demo account</h2>
+                <p class="login-subtitle">Choose an account type and account to continue.</p>
                 <?php if ($error !== ''): ?><div class="login-error" role="alert"><?= loginEscape($error) ?></div><?php endif; ?>
                 <form method="post" action="login.php" class="login-form">
                     <input type="hidden" name="csrf_token" value="<?= loginEscape($csrfToken) ?>">
                     <input type="hidden" name="next" value="<?= loginEscape($next) ?>">
                     <label class="login-field"><span>Sign in as</span><span class="input-wrap"><select name="role" required><option value="student"<?= $role === 'student' ? ' selected' : '' ?>>Student</option><option value="lecturer"<?= $role === 'lecturer' ? ' selected' : '' ?>>Lecturer</option><option value="admin"<?= $role === 'admin' ? ' selected' : '' ?>>Administrator</option></select></span></label>
-                    <label class="login-field"><span>Email address</span><span class="input-wrap"><span class="field-icon">✉</span><input type="email" name="email" value="<?= loginEscape($email) ?>" placeholder="name@mubas.ac.mw" autocomplete="username" maxlength="100" required autofocus></span></label>
-                    <label class="login-field"><span>Password</span><span class="input-wrap"><span class="field-icon">⌑</span><input type="password" name="password" placeholder="Enter your password" autocomplete="current-password" required><button type="button" class="toggle-password" aria-label="Show password">Show</button></span></label>
+                    <label class="login-field"><span>Demo account</span><span class="input-wrap"><select name="account_id" required><option value="">Choose account</option><?php foreach ($demoAccounts as $account): ?><option value="<?= (int) $account['account_id'] ?>" data-role="<?= loginEscape($account['account_role']) ?>"><?= loginEscape($account['account_name'] . ' · ' . ucfirst($account['account_role']) . ' · ' . $account['email']) ?></option><?php endforeach; ?></select></span></label>
                     <button class="login-submit" type="submit">Sign in <span>→</span></button>
                 </form>
                 <p class="login-help">You will be taken to the portal for your selected account type.</p>
@@ -162,13 +166,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
         </section>
     </main>
 <script>
-document.querySelector('.toggle-password')?.addEventListener('click', function () {
-    const input = this.closest('.input-wrap').querySelector('input');
-    const show = input.type === 'password';
-    input.type = show ? 'text' : 'password';
-    this.textContent = show ? 'Hide' : 'Show';
-    this.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+document.querySelector('select[name="role"]')?.addEventListener('change', function () {
+    const accountSelect = document.querySelector('select[name="account_id"]');
+    if (!accountSelect) return;
+    accountSelect.value = '';
+    for (const option of accountSelect.options) {
+        option.hidden = option.value !== '' && option.dataset.role !== this.value;
+    }
 });
+document.querySelector('select[name="role"]')?.dispatchEvent(new Event('change'));
 </script>
 </body>
 </html>
