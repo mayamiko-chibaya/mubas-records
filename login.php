@@ -63,6 +63,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
         $statement->execute(['email' => $email]);
         $account = $statement->fetch();
 
+        if (!$account) {
+            $statement = $pdo->prepare(
+                                "SELECT CONCAT(u.firstName, ' ', u.lastName) AS fullName, u.email
+                 FROM `user` u
+                 WHERE u.email = :email
+                   AND NOT EXISTS (SELECT 1 FROM student st WHERE st.UserID = u.UserID)
+                   AND NOT EXISTS (SELECT 1 FROM staff s WHERE s.UserID = u.UserID)
+                                 LIMIT 1"
+            );
+            $statement->execute(['email' => $email]);
+            $userAccount = $statement->fetch();
+
+            if ($userAccount) {
+                $statement = $pdo->prepare(
+                    'INSERT IGNORE INTO admin_account (fullName, email, passwordHash)
+                     VALUES (:name, :email, :password_hash)'
+                );
+                $statement->execute([
+                    'name' => $userAccount['fullName'],
+                    'email' => $userAccount['email'],
+                    'password_hash' => 'demo-password-disabled',
+                ]);
+
+                $statement = $pdo->prepare(
+                    'SELECT AdminID, fullName FROM admin_account WHERE email = :email LIMIT 1'
+                );
+                $statement->execute(['email' => $email]);
+                $account = $statement->fetch();
+            }
+        }
+
         if ($account) {
             session_regenerate_id(true);
             unset($_SESSION['user_id'], $_SESSION['staff_designation']);
