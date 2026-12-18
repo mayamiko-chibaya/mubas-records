@@ -22,6 +22,7 @@ function loginEscape(string $value): string
 }
 
 $error = '';
+$email = '';
 $role = (string) ($_GET['role'] ?? 'student');
 if (!in_array($role, ['admin', 'lecturer', 'student'], true)) {
     $role = 'student';
@@ -40,28 +41,8 @@ try {
     $error = 'Cannot connect to the database. Make sure MySQL is running and db.php is configured.';
 }
 
-$demoAccounts = [];
-if ($pdo instanceof PDO) {
-    try {
-        $demoAccounts = $pdo->query(
-            "SELECT 'student' AS account_role, u.UserID AS account_id,
-                    CONCAT(u.firstName, ' ', u.lastName) AS account_name, u.email
-             FROM `user` u INNER JOIN student st ON st.UserID = u.UserID
-             UNION ALL
-             SELECT 'lecturer', u.UserID, CONCAT(u.firstName, ' ', u.lastName), u.email
-             FROM `user` u INNER JOIN staff s ON s.UserID = u.UserID
-             UNION ALL
-             SELECT 'admin', AdminID, fullName, email FROM admin_account
-             ORDER BY account_name"
-        )->fetchAll();
-    } catch (Throwable $exception) {
-        error_log($exception->getMessage());
-        $error = 'Could not load demo accounts. Check the database setup and try again.';
-    }
-}
-
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
-    $accountId = filter_var($_POST['account_id'] ?? null, FILTER_VALIDATE_INT) ?: 0;
+    $email = trim((string) ($_POST['email'] ?? ''));
     $postedToken = (string) ($_POST['csrf_token'] ?? '');
     $role = (string) ($_POST['role'] ?? '');
     $next = (string) ($_POST['next'] ?? '');
@@ -73,13 +54,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
         $error = 'Choose a valid account type.';
     } elseif (!hash_equals($csrfToken, $postedToken)) {
         $error = 'Your sign-in form expired. Refresh this page and try again.';
-    } elseif ($accountId < 1) {
-        $error = 'Choose an account from the list.';
+    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $error = 'Enter a valid email address.';
     } elseif ($role === 'admin') {
         $statement = $pdo->prepare(
-            'SELECT AdminID, fullName FROM admin_account WHERE AdminID = :id LIMIT 1'
+            'SELECT AdminID, fullName FROM admin_account WHERE email = :email LIMIT 1'
         );
-        $statement->execute(['id' => $accountId]);
+        $statement->execute(['email' => $email]);
         $account = $statement->fetch();
 
         if ($account) {
@@ -93,7 +74,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
             header('Location: admin_portal.php');
             exit;
         }
-        $error = 'Choose an administrator account from the list.';
+        $error = 'No administrator account uses that email.';
     } else {
         $roleJoin = $role === 'lecturer'
             ? 'LEFT JOIN staff s ON s.UserID = u.UserID'
@@ -103,10 +84,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
             "SELECT u.UserID, u.firstName, u.lastName, s.designation
              FROM `user` u
              $roleJoin
-             WHERE u.UserID = :id AND $roleCheck
+               WHERE u.email = :email AND $roleCheck
              LIMIT 1"
         );
-        $statement->execute(['id' => $accountId]);
+           $statement->execute(['email' => $email]);
         $account = $statement->fetch();
 
         if ($account) {
@@ -126,7 +107,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
             exit;
         }
 
-        $error = 'Choose an account that matches the selected type.';
+        $error = 'No account of that type uses this email.';
     }
 }
 ?>
@@ -150,14 +131,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
             <div class="login-card-wrap">
                 <div class="mobile-brand"><img class="mubas-brand-logo" src="mubas-logo.png?v=2" width="39" height="39" alt="MUBAS logo"><strong>MUBAS <small>RECORDS PORTAL</small></strong></div>
                 <p class="eyebrow">WELCOME BACK</p>
-                <h2>Choose a demo account</h2>
-                <p class="login-subtitle">Choose an account type and account to continue.</p>
+                <h2>Enter your email to continue</h2>
+                <p class="login-subtitle">Choose an account type and enter its email address.</p>
                 <?php if ($error !== ''): ?><div class="login-error" role="alert"><?= loginEscape($error) ?></div><?php endif; ?>
                 <form method="post" action="login.php" class="login-form">
                     <input type="hidden" name="csrf_token" value="<?= loginEscape($csrfToken) ?>">
                     <input type="hidden" name="next" value="<?= loginEscape($next) ?>">
                     <label class="login-field"><span>Sign in as</span><span class="input-wrap"><select name="role" required><option value="student"<?= $role === 'student' ? ' selected' : '' ?>>Student</option><option value="lecturer"<?= $role === 'lecturer' ? ' selected' : '' ?>>Lecturer</option><option value="admin"<?= $role === 'admin' ? ' selected' : '' ?>>Administrator</option></select></span></label>
-                    <label class="login-field"><span>Demo account</span><span class="input-wrap"><select name="account_id" required><option value="">Choose account</option><?php foreach ($demoAccounts as $account): ?><option value="<?= (int) $account['account_id'] ?>" data-role="<?= loginEscape($account['account_role']) ?>"><?= loginEscape($account['account_name'] . ' · ' . ucfirst($account['account_role']) . ' · ' . $account['email']) ?></option><?php endforeach; ?></select></span></label>
+                    <label class="login-field"><span>Email address</span><span class="input-wrap"><span class="field-icon">✉</span><input type="email" name="email" value="<?= loginEscape($email) ?>" placeholder="name@example.com" autocomplete="email" maxlength="100" required autofocus></span></label>
                     <button class="login-submit" type="submit">Sign in <span>→</span></button>
                 </form>
                 <p class="login-help">You will be taken to the portal for your selected account type.</p>
@@ -166,15 +147,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $pdo instanceof PDO) {
         </section>
     </main>
 <script>
-document.querySelector('select[name="role"]')?.addEventListener('change', function () {
-    const accountSelect = document.querySelector('select[name="account_id"]');
-    if (!accountSelect) return;
-    accountSelect.value = '';
-    for (const option of accountSelect.options) {
-        option.hidden = option.value !== '' && option.dataset.role !== this.value;
-    }
-});
-document.querySelector('select[name="role"]')?.dispatchEvent(new Event('change'));
 </script>
 </body>
 </html>
